@@ -1,4 +1,4 @@
-"""Train the DQN on the SUMO environment. Saves checkpoints and per-episode logs."""
+"""Train the DQN on SUMO with periodic validation and best-model saving."""
 import argparse
 import os
 import sys
@@ -10,16 +10,47 @@ import pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from agent.dqn_agent import DQNAgent, load_dqn_config  # noqa: E402
 from environment.traffic_env import TrafficEnv  # noqa: E402
+from evaluation.fixed_time import FixedTimePolicy, run_episode  # noqa: E402
 
 SCENARIOS = ["low", "medium", "high", "uneven"]
-TRAIN_SEED_BASE = 100   # training seeds are 100+; evaluation uses 0-4 (unseen)
+TRAIN_SEED_BASE = 100   # training seeds 100-149; validation 200-202; final evaluation 0-4
+VAL_SEEDS = [200, 201, 202]
 
 
-def train(episodes, episode_seconds, out_path, log_path, seed=0, dqn_overrides=None):
+class GreedyAgentPolicy:
+    """Wrap a live agent so run_episode can evaluate it greedily."""
+
+    def __init__(self, agent):
+        self.agent = agent
+
+    def act(self, state, info):
+        return self.agent.select_action(state, greedy=True)
+
+
+def validate(policy, env, baseline=None, episode_seconds=1800):
+    """Mean wait per scenario (averaged over validation seeds). Returns (waits, score)."""
+    waits = {}
+    for sc in SCENARIOS:
+        waits[sc] = float(np.mean([
+            run_episode(policy, sc, s, env=env, episode_seconds=episode_seconds)["mean_wait"]
+            for s in VAL_SEEDS]))
+    score = float(np.mean([waits[sc] / baseline[sc] for sc in SCENARIOS])) if baseline else None
+    return waits, score
+
+
+def train(episodes, episode_seconds, out_path, log_path, seed=0, dqn_overrides=None,
+          val_every=10, best_path=None, validate_enabled=True):
     env = TrafficEnv(overrides={"episode_seconds": episode_seconds})
     agent = DQNAgent(env.state_dim, env.n_actions,
                      load_dqn_config(overrides=dqn_overrides), seed=seed)
     rng = np.random.default_rng(seed)
+    best_path = best_path or out_path.replace(".pt", "_best.pt")
+
+    baseline, best_score = None, float("inf")
+    if validate_enabled:
+        baseline, _ = validate(FixedTimePolicy(30), env, episode_seconds=episode_seconds)
+        print("fixed-time validation waits:", {k: round(v, 1) for k, v in baseline.items()})
+
     rows = []
     for ep in range(1, episodes + 1):
         scenario = SCENARIOS[(ep - 1) % len(SCENARIOS)]
@@ -42,11 +73,25 @@ def train(episodes, episode_seconds, out_path, log_path, seed=0, dqn_overrides=N
                "return": ep_return, "epsilon": agent.epsilon,
                "loss": float(np.mean(losses)) if losses else float("nan"),
                "steps": steps, "switches": switches,
+               "switch_fraction": switches / steps,
                "arrived": info["arrived_total"], "safety_violations": info["safety_violations"],
-               "seconds": round(time.time() - t0, 1)}
+               "val_score": float("nan"), "seconds": round(time.time() - t0, 1)}
+
+        if validate_enabled and (ep % val_every == 0 or ep == episodes):
+            waits, score = validate(GreedyAgentPolicy(agent), env, baseline, episode_seconds)
+            row["val_score"] = score
+            tag = ""
+            if score < best_score:
+                best_score = score
+                agent.save(best_path)
+                tag = "  <-- new best"
+            print(f"   validation: score={score:.3f} (1.0 = fixed-time) "
+                  f"waits={ {k: round(v, 1) for k, v in waits.items()} }{tag}")
+
         rows.append(row)
         print(f"ep {ep:3d} {scenario:<6} return={ep_return:8.2f} eps={agent.epsilon:.3f} "
-              f"loss={row['loss']:.4f} switches={switches} arrived={row['arrived']} ({row['seconds']}s)")
+              f"loss={row['loss']:.4f} switch%={100 * row['switch_fraction']:.0f} "
+              f"arrived={row['arrived']} ({row['seconds']}s)")
         agent.save(out_path)
         pd.DataFrame(rows).to_csv(log_path, index=False)
     env.close()
@@ -55,12 +100,13 @@ def train(episodes, episode_seconds, out_path, log_path, seed=0, dqn_overrides=N
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--episodes", type=int, default=8)
+    p.add_argument("--episodes", type=int, default=300)
     p.add_argument("--episode-seconds", type=int, default=1800)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--val-every", type=int, default=10)
     p.add_argument("--out", default="models/dqn_sumo.pt")
     p.add_argument("--log", default="results/csv/training_log.csv")
     a = p.parse_args()
     os.makedirs("results/csv", exist_ok=True)
-    train(a.episodes, a.episode_seconds, a.out, a.log, a.seed)
-    print(f"\nSaved {a.out} and {a.log}")
+    train(a.episodes, a.episode_seconds, a.out, a.log, a.seed, val_every=a.val_every)
+    print(f"\nSaved {a.out}, best model, and {a.log}")
