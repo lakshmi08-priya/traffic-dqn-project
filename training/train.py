@@ -15,7 +15,9 @@ from evaluation.fixed_time import FixedTimePolicy, run_episode  # noqa: E402
 SCENARIOS = ["low", "medium", "high", "uneven"]
 TRAIN_SEED_BASE = 100   # training seeds 100-149; validation 200-202; final evaluation 0-4
 VAL_SEEDS = [200, 201, 202]
-
+# Mean wait on validation seeds for the best fixed green per scenario
+# (10 s, 10 s, 10 s, 40 s), from scripts/check_green_times.py.
+BEST_FIXED_WAITS = {"low": 5.7, "medium": 6.4, "high": 8.5, "uneven": 56.8}
 
 class GreedyAgentPolicy:
     """Wrap a live agent so run_episode can evaluate it greedily."""
@@ -48,9 +50,8 @@ def train(episodes, episode_seconds, out_path, log_path, seed=0, dqn_overrides=N
 
     baseline, best_score = None, float("inf")
     if validate_enabled:
-        baseline, _ = validate(FixedTimePolicy(30), env, episode_seconds=episode_seconds)
-        print("fixed-time validation waits:", {k: round(v, 1) for k, v in baseline.items()})
-
+               baseline = BEST_FIXED_WAITS   # best fixed green per scenario, found on validation seeds
+               print("best-fixed validation waits:", baseline)
     rows = []
     for ep in range(1, episodes + 1):
         scenario = SCENARIOS[(ep - 1) % len(SCENARIOS)]
