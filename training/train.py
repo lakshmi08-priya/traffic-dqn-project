@@ -105,9 +105,12 @@ if __name__ == "__main__":
     p.add_argument("--episode-seconds", type=int, default=1800)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--val-every", type=int, default=10)
+    p.add_argument("--epsilon-decay", type=float, default=None)
     p.add_argument("--out", default="models/dqn_sumo.pt")
     p.add_argument("--log", default="results/csv/training_log.csv")
     a = p.parse_args()
     os.makedirs("results/csv", exist_ok=True)
-    train(a.episodes, a.episode_seconds, a.out, a.log, a.seed, val_every=a.val_every)
+    overrides = {"epsilon_decay": a.epsilon_decay} if a.epsilon_decay is not None else None
+    train(a.episodes, a.episode_seconds, a.out, a.log, a.seed,
+          dqn_overrides=overrides, val_every=a.val_every)
     print(f"\nSaved {a.out}, best model, and {a.log}")
