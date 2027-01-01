@@ -67,6 +67,7 @@ class TrafficEnv:
         self._done = False
         self._arrived_total = 0
         self.safety_violations = 0
+        self._green_seconds = [0, 0]   # seconds of green given to [NS, EW]
 
         if traci.trafficlight.getPhase(self.tls) != self.greens[0]:
             traci.trafficlight.setPhase(self.tls, self.greens[0])
@@ -117,6 +118,7 @@ class TrafficEnv:
                 break
             tick()
             self._green_elapsed += 1
+            self._green_seconds[self._green_idx] += 1
 
         self._done = self._sim_time >= self.cfg["episode_seconds"]
         if not self._done and traci.trafficlight.getPhase(self.tls) != self.greens[self._green_idx]:
@@ -139,6 +141,8 @@ class TrafficEnv:
             "arrived_step": arrived,
             "arrived_total": self._arrived_total,
             "safety_violations": self.safety_violations,
+            "ns_green_seconds": self._green_seconds[0],
+            "ew_green_seconds": self._green_seconds[1],
         }
         return self.get_state(), reward, self._done, info
 
